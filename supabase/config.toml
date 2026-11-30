@@ -9,3 +9,6 @@ verify_jwt = true
 
 [functions.admin-members]
 verify_jwt = true
+
+[functions.support-mail]
+verify_jwt = true

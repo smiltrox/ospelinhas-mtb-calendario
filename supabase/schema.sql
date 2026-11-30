@@ -15,6 +15,11 @@ create table if not exists public.races (
   created_by uuid not null references auth.users(id) on delete restrict,
   name text not null check (length(trim(name)) between 3 and 140),
   race_date date not null,
+  stage_dates date[] not null default '{}'::date[],
+  locality text not null,
+  distance_from_olivenza_km numeric(7,1) not null check (distance_from_olivenza_km >= 0),
+  travel_time_from_olivenza text not null,
+  travel_time_from_olivenza_minutes integer not null check (travel_time_from_olivenza_minutes > 0),
   distance_km numeric(7,2) not null check (distance_km > 0),
   elevation_m integer not null check (elevation_m >= 0),
   registration_url text,
@@ -89,6 +94,10 @@ drop policy if exists "Members propose races" on public.races;
 create policy "Members propose races" on public.races for insert to authenticated with check (created_by=auth.uid() and status='pending' and reviewed_at is null and reviewed_by is null);
 drop policy if exists "Admin reviews races" on public.races;
 create policy "Admin reviews races" on public.races for update to authenticated using (public.is_club_admin()) with check (public.is_club_admin());
+drop policy if exists "Members edit own races pending review" on public.races;
+create policy "Members edit own races pending review" on public.races for update to authenticated
+using (public.is_club_member_active() and created_by=auth.uid())
+with check (public.is_club_member_active() and created_by=auth.uid() and status='pending' and reviewed_at is null and reviewed_by is null);
 
 drop policy if exists "See attendance on published races" on public.attendance;
 create policy "See attendance on published races" on public.attendance for select to authenticated using (exists(select 1 from public.races r where r.id=race_id and r.status='approved'));
@@ -100,6 +109,7 @@ create policy "Admin edits attendance" on public.attendance for all to authentic
 drop policy if exists "Private availability" on public.unavailability;
 create policy "Private availability" on public.unavailability for all to authenticated using (user_id=auth.uid()) with check (user_id=auth.uid());
 
+-- Bucket privado: cada socio carga solo en su carpeta (UUID de usuario).
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
 values('race-posters','race-posters',false,5242880,array['image/jpeg','image/png','image/webp'])
 on conflict (id) do nothing;
@@ -115,3 +125,47 @@ grant select on public.user_roles to authenticated;
 grant select, insert, update on public.races to authenticated;
 grant select, insert, delete on public.attendance to authenticated;
 grant select, insert, delete on public.unavailability to authenticated;
+
+-- Extensiones añadidas en la actualización de noviembre de 2026.
+alter table public.races
+  add column if not exists stage_data jsonb not null default '[]'::jsonb,
+  add column if not exists observations text not null default '';
+
+do $$ begin
+  if not exists(select 1 from pg_constraint where conname='races_stage_data_array_check') then
+    alter table public.races add constraint races_stage_data_array_check check (jsonb_typeof(stage_data)='array');
+  end if;
+end $$;
+
+create table if not exists public.race_photos (
+  id uuid primary key default gen_random_uuid(),
+  race_id uuid not null references public.races(id) on delete cascade,
+  uploaded_by uuid not null references auth.users(id) on delete cascade,
+  storage_path text not null unique,
+  caption text not null default '',
+  created_at timestamptz not null default now()
+);
+alter table public.race_photos enable row level security;
+drop policy if exists "Members see photos on published races" on public.race_photos;
+create policy "Members see photos on published races" on public.race_photos for select to authenticated using (exists(select 1 from public.races r where r.id=race_id and r.status='approved'));
+drop policy if exists "Members add photos to published races" on public.race_photos;
+create policy "Members add photos to published races" on public.race_photos for insert to authenticated with check (uploaded_by=auth.uid() and exists(select 1 from public.races r where r.id=race_id and r.status='approved'));
+drop policy if exists "Owners or admins remove race photos" on public.race_photos;
+create policy "Owners or admins remove race photos" on public.race_photos for delete to authenticated using (uploaded_by=auth.uid() or public.is_club_admin());
+grant select,insert,delete on public.race_photos to authenticated;
+
+insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+values('race-gallery','race-gallery',false,10485760,array['image/jpeg','image/png','image/webp'])
+on conflict (id) do nothing;
+drop policy if exists "Members upload photos to approved race folders" on storage.objects;
+create policy "Members upload photos to approved race folders" on storage.objects for insert to authenticated with check (
+  bucket_id='race-gallery' and (storage.foldername(name))[1]=auth.uid()::text and exists(select 1 from public.races r where r.id::text=(storage.foldername(name))[2] and r.status='approved')
+);
+drop policy if exists "Members read approved race gallery photos" on storage.objects;
+create policy "Members read approved race gallery photos" on storage.objects for select to authenticated using (
+  bucket_id='race-gallery' and exists(select 1 from public.races r where r.id::text=(storage.foldername(name))[2] and r.status='approved')
+);
+drop policy if exists "Owners or admins delete race gallery photos" on storage.objects;
+create policy "Owners or admins delete race gallery photos" on storage.objects for delete to authenticated using (
+  bucket_id='race-gallery' and ((storage.foldername(name))[1]=auth.uid()::text or public.is_club_admin())
+);
