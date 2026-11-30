@@ -1,0 +1,18 @@
+alter table public.races add column if not exists stage_data jsonb not null default '[]'::jsonb, add column if not exists observations text not null default '';
+do $$ begin if not exists(select 1 from pg_constraint where conname='races_stage_data_array_check') then alter table public.races add constraint races_stage_data_array_check check (jsonb_typeof(stage_data)='array'); end if; end $$;
+create table if not exists public.race_photos (id uuid primary key default gen_random_uuid(), race_id uuid not null references public.races(id) on delete cascade, uploaded_by uuid not null references auth.users(id) on delete cascade, storage_path text not null unique, caption text not null default '', created_at timestamptz not null default now());
+alter table public.race_photos enable row level security;
+drop policy if exists "Members see photos on published races" on public.race_photos;
+create policy "Members see photos on published races" on public.race_photos for select to authenticated using (exists(select 1 from public.races r where r.id=race_id and r.status='approved'));
+drop policy if exists "Members add photos to published races" on public.race_photos;
+create policy "Members add photos to published races" on public.race_photos for insert to authenticated with check (uploaded_by=auth.uid() and exists(select 1 from public.races r where r.id=race_id and r.status='approved'));
+drop policy if exists "Owners or admins remove race photos" on public.race_photos;
+create policy "Owners or admins remove race photos" on public.race_photos for delete to authenticated using (uploaded_by=auth.uid() or public.is_club_admin());
+grant select,insert,delete on public.race_photos to authenticated;
+insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types) values('race-gallery','race-gallery',false,10485760,array['image/jpeg','image/png','image/webp']) on conflict (id) do nothing;
+drop policy if exists "Members upload photos to approved race folders" on storage.objects;
+create policy "Members upload photos to approved race folders" on storage.objects for insert to authenticated with check (bucket_id='race-gallery' and (storage.foldername(name))[1]=auth.uid()::text and exists(select 1 from public.races r where r.id::text=(storage.foldername(name))[2] and r.status='approved'));
+drop policy if exists "Members read approved race gallery photos" on storage.objects;
+create policy "Members read approved race gallery photos" on storage.objects for select to authenticated using (bucket_id='race-gallery' and exists(select 1 from public.races r where r.id::text=(storage.foldername(name))[2] and r.status='approved'));
+drop policy if exists "Owners or admins delete race gallery photos" on storage.objects;
+create policy "Owners or admins delete race gallery photos" on storage.objects for delete to authenticated using (bucket_id='race-gallery' and ((storage.foldername(name))[1]=auth.uid()::text or public.is_club_admin()));
